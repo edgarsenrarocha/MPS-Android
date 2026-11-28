@@ -26,9 +26,13 @@ object DtcService {
         return parseKwp(diag.request(0x18, 0x00, 0xFF, 0x00))
     }
 
-    /** Clears trouble codes in [module]. Throws if the module refuses. */
+    /**
+     * Clears trouble codes in [module]. Throws if the module refuses.
+     * Read-only (experimental) modules are refused before anything is sent.
+     */
     @Throws(IOException::class)
     fun clear(diag: Diag, module: Module) {
+        check(!module.readOnly) { "${module.name} is read-only in this app: clearing codes is not allowed" }
         diag.open(module)
         if (module.obd) {
             diag.request(0x04)

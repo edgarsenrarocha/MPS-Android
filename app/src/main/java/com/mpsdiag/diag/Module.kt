@@ -7,6 +7,9 @@ package com.mpsdiag.diag
  *        flow control; every other Mitsubishi module needs it set explicitly.
  * @param obd generic OBD-II (functional request 7DF, services 03/07/04) instead of the
  *        Mitsubishi diagnostic session with services 18/14.
+ * @param readOnly experimental: only reads are allowed (no clearing of fault codes).
+ * @param slowResponses the module needs a longer adapter reply window (ATAT0 + ATSTFF) because
+ *        it can answer "response pending" before the real reply.
  */
 data class Module(
     val name: String,
@@ -14,6 +17,8 @@ data class Module(
     val responseId: Int,
     val customFlowControl: Boolean = true,
     val obd: Boolean = false,
+    val readOnly: Boolean = false,
+    val slowResponses: Boolean = false,
 )
 
 object Modules {
@@ -26,8 +31,8 @@ object Modules {
         ENGINE,
         TRANSMISSION,
         Module("ABS / ASC", 0x784, 0x785),
-        Module("SRS airbag (Pajero Sport KS)", 0x6E0, 0x51C),
-        Module("SRS airbag (Pajero IV)", 0x78C, 0x78D),
+        Module("SRS airbag (Pajero Sport KS)", 0x6E0, 0x51C, readOnly = true, slowResponses = true),
+        Module("SRS airbag (Pajero IV)", 0x78C, 0x78D, readOnly = true, slowResponses = true),
         Module("TPMS / keyless (KOS)", 0x773, 0x774),
         Module("ETACS body control (Pajero Sport KH)", 0x7A0, 0x7A1),
         Module("ETACS body control (Pajero Sport KS)", 0x620, 0x504),

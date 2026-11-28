@@ -8,8 +8,12 @@ import com.mpsdiag.diag.DpfService
 import com.mpsdiag.diag.Dtc
 import com.mpsdiag.diag.DtcService
 import com.mpsdiag.diag.Modules
+import com.mpsdiag.diag.AdapterTimeoutException
+import com.mpsdiag.diag.IncompleteResponseException
 import com.mpsdiag.diag.NegativeResponseException
 import com.mpsdiag.diag.NoResponseException
+import com.mpsdiag.diag.PendingTimeoutException
+import com.mpsdiag.diag.SequenceErrorException
 import com.mpsdiag.diag.Oil
 import com.mpsdiag.elm.Elm327
 import org.junit.Assert.assertEquals
@@ -27,6 +31,7 @@ class ProtocolTest {
         ecuId: IntArray = intArrayOf(0x5A, 0x9C, 0x00, 0x04, 0x25, 0x00, 0x08),
         regenReply: ByteArray = bytes(0x70, 0x50, 0x07, 0xFF),
         clearReplies: List<ByteArray> = listOf(bytes(0x7F, 0x14, 0x78), bytes(0x54, 0xFF, 0x00)),
+        srsReplies: List<ByteArray> = listOf(SrsFixture.PENDING, SrsFixture.MESSAGE),
     ): FakeElm = FakeElm { tx, req ->
         val r = req.joinToString("") { "%02X".format(it) }
         when (tx) {
@@ -45,6 +50,11 @@ class ProtocolTest {
                 "1800FF00" -> listOf(bytes(0x58, 0x03, 0x25, 0x2F, 0xE0, 0x20, 0x02, 0x20, 0x24, 0x63, 0x00))
                 "14FF00" -> clearReplies
                 else -> listOf(bytes(0x7F, req[0].toInt() and 0xFF, 0x12))
+            }
+            0x6E0 -> when (r) {
+                "1092" -> listOf(bytes(0x50, 0x92))
+                "1800FF00" -> srsReplies
+                else -> null
             }
             0x784 -> when (r) {
                 "1092" -> listOf(bytes(0x50, 0x92))
@@ -217,5 +227,100 @@ class ProtocolTest {
         assertEquals("C0123", DtcService.format(0x4123))
         assertEquals("B1400", DtcService.format(0x9400))
         assertEquals("U1109", DtcService.format(0xD109))
+    }
+
+    private val srs = Modules.ALL.first { it.requestId == 0x6E0 }
+
+    @Test
+    fun srsPendingThenMultiFrameReadsAllCodesWithoutResending() {
+        val fake = car()
+        val d = connect(fake)
+        assertEquals(SrsFixture.DTCS, DtcService.read(d, srs))
+        assertEquals(1, fake.requests.count { it == "6E0: 1800FF00" })
+    }
+
+    @Test
+    fun srsPendingAndFinalInOneOutputReadsWithoutAPassiveRead() {
+        val fake = car()
+        fake.inlineFinal = true
+        val d = connect(fake)
+        assertEquals(SrsFixture.DTCS, DtcService.read(d, srs))
+        assertEquals(1, fake.requests.count { it == "6E0: 1800FF00" })
+    }
+
+    @Test
+    fun repeatedPendingIsWaitedOutNotResent() {
+        val fake = car(srsReplies = listOf(SrsFixture.PENDING, SrsFixture.PENDING, SrsFixture.MESSAGE))
+        val d = connect(fake)
+        assertEquals(SrsFixture.DTCS, DtcService.read(d, srs))
+        assertEquals(1, fake.requests.count { it == "6E0: 1800FF00" })
+    }
+
+    @Test
+    fun missingConsecutiveFrameIsIncompleteNotAbsent() {
+        val fake = car()
+        fake.frameFilter = { lines -> lines.filterNot { it.startsWith("51C 22") } }
+        val d = connect(fake)
+        try {
+            DtcService.read(d, srs)
+            fail("expected an incomplete reply")
+        } catch (e: IncompleteResponseException) {
+            assertEquals(14, e.expected)
+            assertEquals(13, e.received)
+        }
+        assertEquals(1, fake.requests.count { it == "6E0: 1800FF00" })
+    }
+
+    @Test
+    fun outOfSequenceConsecutiveFrameIsReported() {
+        val fake = car()
+        fake.frameFilter = { lines -> lines.map { if (it.startsWith("51C 22")) it.replace("51C 22", "51C 23") else it } }
+        val d = connect(fake)
+        try {
+            DtcService.read(d, srs)
+            fail("expected a sequence error")
+        } catch (e: SequenceErrorException) {
+            assertEquals(2, e.expected)
+            assertEquals(3, e.got)
+        }
+    }
+
+    @Test
+    fun pendingWithNoFinalAnswerTimesOutWithoutResending() {
+        val fake = car(srsReplies = listOf(SrsFixture.PENDING))
+        fake.open()
+        val d = Diag(Elm327(fake), pendingTotalMs = 300)
+        d.initAdapter()
+        try {
+            DtcService.read(d, srs)
+            fail("expected a pending timeout")
+        } catch (_: PendingTimeoutException) {
+        }
+        assertEquals(1, fake.requests.count { it == "6E0: 1800FF00" })
+    }
+
+    @Test
+    fun adapterBusErrorIsNotAbsent() {
+        val fake = car()
+        fake.frameFilter = { listOf("BUS ERROR") }
+        val d = connect(fake)
+        try {
+            DtcService.read(d, srs)
+            fail("expected an adapter error")
+        } catch (_: AdapterTimeoutException) {
+        }
+    }
+
+    @Test
+    fun srsClearIsRefusedBeforeAnythingIsSent() {
+        val fake = car()
+        val d = connect(fake)
+        try {
+            DtcService.clear(d, srs)
+            fail("expected refusal")
+        } catch (_: IllegalStateException) {
+        }
+        assertEquals(0, fake.requests.count { it == "6E0: 14FF00" })
+        assertEquals(0, fake.requests.count { it.startsWith("6E0:") })
     }
 }

@@ -7,6 +7,7 @@ import android.content.res.ColorStateList
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.LinearLayout
@@ -35,9 +36,16 @@ class DtcActivity : Activity() {
     private lateinit var resultList: LinearLayout
     private lateinit var shareButton: Button
     private lateinit var buttons: List<Button>
+    private lateinit var clearButton: Button
     private var report = ""
 
     private val selected: Module get() = Modules.ALL[spinner.selectedItemPosition]
+
+    /** Read-only (experimental) modules get no "Clear codes" button and a short note instead. */
+    private fun onModuleChanged(module: Module) {
+        clearButton.visibility = if (module.readOnly) View.GONE else View.VISIBLE
+        if (module.readOnly) status.setText(R.string.dtc_readonly_note)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -50,12 +58,21 @@ class DtcActivity : Activity() {
 
         val read = findViewById<Button>(R.id.readButton)
         val clear = findViewById<Button>(R.id.clearButton)
+        clearButton = clear
         val scan = findViewById<Button>(R.id.scanAllButton)
         buttons = listOf(read, clear, scan)
 
         read.setOnClickListener { read(selected) }
         clear.setOnClickListener { confirmClear(selected) }
         scan.setOnClickListener { scanAll() }
+        spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                onModuleChanged(selected)
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+        onModuleChanged(selected)
         shareButton.setOnClickListener {
             val send = Intent(Intent.ACTION_SEND)
                 .setType("text/plain")
@@ -72,8 +89,10 @@ class DtcActivity : Activity() {
 
     private fun outcomeOf(module: Module, diag: com.mpsdiag.diag.Diag): Outcome = try {
         Outcome.Codes(DtcService.read(diag, module))
-    } catch (_: NoResponseException) {
-        Outcome.NoAnswer
+    } catch (e: NoResponseException) {
+        // Plain silence is "not fitted"; a module that answered but failed is reported as such.
+        if (e::class == NoResponseException::class) Outcome.NoAnswer
+        else Outcome.Failed(e.message ?: getString(R.string.dtc_no_reply_reason))
     } catch (e: IOException) {
         Outcome.Failed(e.message ?: e.javaClass.simpleName)
     }
