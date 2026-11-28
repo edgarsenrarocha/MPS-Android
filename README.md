@@ -134,4 +134,5 @@ ISO 15765-4 CAN, 11-bit, 500 kbit/s. Each module is addressed with its request/r
 | Oil service reset | Engine | `30 54 07 00` | `70 54 …` |
 | Read fault codes | Any | `18 00 FF 00` | `58 N [hi lo status]×N` (status E0 current, 20 pending) |
 | Clear fault codes | Any | `14 FF 00` | `54 …` (may answer `7F 14 78` "busy" first) |
+| SRS airbag (experimental, read-only) | SRS 6E0/51C | `18 00 FF 00` (after `10 92`) | `58 …`; may answer `7F 18 78` first, then the final reply is read without resending. Clearing codes is disabled. |
 | Generic OBD-II | 7DF/7E8 | `03` / `07` / `04` | `43` / `47` / `44` |

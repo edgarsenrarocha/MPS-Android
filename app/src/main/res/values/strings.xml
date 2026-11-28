@@ -125,7 +125,9 @@
     <string name="dtc_summary">%1$d fault code(s) in %2$d module(s)</string>
     <string name="dtc_summary_none">No fault codes found</string>
     <string name="dtc_no_faults_in">No faults: %1$s</string>
-    <string name="dtc_no_answer_from">No answer (not fitted to this car): %1$s</string>
+    <string name="dtc_no_answer_from">No response, may not be fitted to this car: %1$s</string>
+    <string name="dtc_no_reply_reason">The module replied but the reply could not be read</string>
+    <string name="dtc_readonly_note">SRS airbag: experimental and read-only. Reading codes is supported; clearing them is not.</string>
     <string name="dtc_status_current">Current</string>
     <string name="dtc_status_pending">Pending</string>
     <string name="dtc_status_stored">Stored</string>

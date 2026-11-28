@@ -7,12 +7,27 @@ import com.mpsdiag.transport.Transport
  *
  * [ecu] receives (request CAN id, request bytes) and returns the reply messages the module
  * would send (unframed payloads), or null for silence. If the first reply is a
- * "response pending" (7F xx 78), only the pending replies are printed for the command and
- * the rest are printed once the app starts monitoring (ATMA), like a real adapter.
+ * "response pending" (7F xx 78), only the pending replies are printed for the command. The
+ * rest arrive afterwards, without a new request, as the adapter would deliver them to a passive
+ * read: they follow the prompt and are closed by a second prompt.
+ *
+ * [frameFilter] rewrites the frame lines of each reply (drop, renumber or corrupt frames), so
+ * tests can model a lost or out-of-order consecutive frame.
+ *
+ * Adapter timing (ATAT/ATST) is accepted but not modelled.
  */
 class FakeElm(private val ecu: (Int, ByteArray) -> List<ByteArray>?) : Transport() {
 
     override val displayName = "Fake ELM327"
+
+    /** See the class comment. Set after construction, e.g. `fake.frameFilter = { ... }`. */
+    var frameFilter: (List<String>) -> List<String> = { it }
+
+    /**
+     * When true, the final reply follows the pending frame in the same command output (as the
+     * adapter did with ATAT0/ATSTFF), instead of arriving after the prompt.
+     */
+    var inlineFinal: Boolean = false
 
     /** Diagnostic requests seen, as "TX: HEX" (e.g. "7E0: 3050 07FF"). */
     val requests = mutableListOf<String>()
@@ -21,8 +36,6 @@ class FakeElm(private val ecu: (Int, ByteArray) -> List<ByteArray>?) : Transport
     private var headers = false
     private var tx = 0x7DF
     private var rx = 0x7E8
-    private var monitoring = false
-    private var heldBack: List<ByteArray> = emptyList()
     private val line = StringBuilder()
 
     override fun open() {
@@ -36,11 +49,6 @@ class FakeElm(private val ecu: (Int, ByteArray) -> List<ByteArray>?) : Transport
     override fun write(data: ByteArray) {
         for (b in data) {
             val c = b.toInt().toChar()
-            if (monitoring) {
-                monitoring = false
-                send("\r>")
-                continue
-            }
             if (c == '\r') {
                 handle(line.toString())
                 line.setLength(0)
@@ -57,6 +65,7 @@ class FakeElm(private val ecu: (Int, ByteArray) -> List<ByteArray>?) : Transport
     private fun handle(raw: String) {
         val cmd = raw.replace(" ", "").uppercase()
         val out = StringBuilder()
+        var later = ""
         if (echo) out.append(raw).append('\r')
         when {
             cmd == "ATZ" -> {
@@ -70,13 +79,6 @@ class FakeElm(private val ecu: (Int, ByteArray) -> List<ByteArray>?) : Transport
             cmd == "ATH1" -> { headers = true; out.append("OK\r") }
             cmd.startsWith("ATSH") -> { tx = cmd.substring(4).toInt(16); out.append("OK\r") }
             cmd.startsWith("ATCRA") -> { rx = cmd.substring(5).toInt(16); out.append("OK\r") }
-            cmd == "ATMA" -> {
-                monitoring = true
-                send(out.toString())
-                heldBack.forEach { send(frames(it)) }
-                heldBack = emptyList()
-                return
-            }
             cmd.startsWith("AT") -> out.append("OK\r")
             else -> {
                 val req = ByteArray(cmd.length / 2) { cmd.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
@@ -85,37 +87,45 @@ class FakeElm(private val ecu: (Int, ByteArray) -> List<ByteArray>?) : Transport
                 if (replies == null || replies.isEmpty()) {
                     out.append("NO DATA\r")
                 } else {
-                    val pending = replies.takeWhile { it.size == 3 && it[0] == 0x7F.toByte() && it[2] == 0x78.toByte() }
-                    val shown = if (pending.isNotEmpty()) pending else replies
-                    heldBack = if (pending.isNotEmpty()) replies.drop(pending.size) else emptyList()
-                    shown.forEach { out.append(frames(it)) }
+                    val pending = replies.takeWhile { isPending(it) }
+                    val split = pending.isNotEmpty() && !inlineFinal
+                    val shown = if (split) pending else replies
+                    if (split) {
+                        later = replies.drop(pending.size).joinToString("") { lines(it) } + "\r>"
+                    }
+                    shown.forEach { out.append(lines(it)) }
                 }
             }
         }
         out.append("\r>")
         send(out.toString())
+        if (later.isNotEmpty()) send(later)
     }
 
+    private fun isPending(msg: ByteArray) = msg.size == 3 && msg[0] == 0x7F.toByte() && msg[2] == 0x78.toByte()
+
+    /** Frame lines for one message, after [frameFilter], each terminated by CR. */
+    private fun lines(msg: ByteArray): String = frameFilter(frameLines(msg)).joinToString("") { "$it\r" }
+
     /** Formats one message as ISO-TP frames the way an ELM327 prints them with headers on. */
-    private fun frames(msg: ByteArray): String {
+    private fun frameLines(msg: ByteArray): List<String> {
         val hex = { bytes: List<Byte> -> bytes.joinToString(" ") { "%02X".format(it.toInt() and 0xFF) } }
         val id = "%03X".format(rx)
         if (msg.size <= 7) {
             val padded = msg.toList() + List(7 - msg.size) { 0xAA.toByte() }
-            return "$id %02X %s\r".format(msg.size, hex(padded))
+            return listOf("$id %02X %s".format(msg.size, hex(padded)))
         }
-        val sb = StringBuilder()
-        sb.append("$id 1%X %02X %s\r".format(msg.size shr 8, msg.size and 0xFF, hex(msg.take(6))))
+        val result = mutableListOf("$id 1%X %02X %s".format(msg.size shr 8, msg.size and 0xFF, hex(msg.take(6))))
         var seq = 1
         var i = 6
         while (i < msg.size) {
             val chunk = msg.drop(i).take(7)
-            val padded = chunk + List(7 - chunk.size) { 0xAA.toByte() }
-            sb.append("$id 2%X %s\r".format(seq and 0x0F, hex(padded)))
+            val padded = chunk + List(7 - chunk.size) { 0xFF.toByte() }
+            result += "$id 2%X %s".format(seq and 0x0F, hex(padded))
             seq++
             i += 7
         }
-        return sb.toString()
+        return result
     }
 }
 

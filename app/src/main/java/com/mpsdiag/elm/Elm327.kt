@@ -47,42 +47,33 @@ class Elm327(private val transport: Transport) {
     }
 
     /**
-     * Listens to the bus (ATMA, filtered by the current ATCRA) until [done] accepts a line
-     * or [timeoutMs] passes, then stops monitoring. Returns the lines seen.
-     * Used to catch a module's final answer after it replied "response pending".
+     * Reads adapter output without sending anything, until [done] accepts a line, the prompt
+     * '>' arrives, or [timeoutMs] passes. Returns the lines seen.
+     *
+     * Used to catch a module's final answer after it replied "response pending". Nothing is
+     * written to the adapter, so the request is never repeated.
      */
     @Throws(IOException::class)
     @Synchronized
-    fun monitorUntil(timeoutMs: Long, done: (String) -> Boolean): List<String> {
-        transport.drain()
-        log("> ATMA")
-        transport.write("ATMA\r".toByteArray(Charsets.US_ASCII))
+    fun collect(timeoutMs: Long, done: (String) -> Boolean): List<String> {
         val seen = mutableListOf<String>()
         val line = StringBuilder()
         val deadline = System.currentTimeMillis() + timeoutMs
-        var finished = false
-        while (!finished && System.currentTimeMillis() < deadline) {
+        while (System.currentTimeMillis() < deadline) {
             val b = transport.readByte(deadline - System.currentTimeMillis())
             if (b < 0) continue
             if (b == '\r'.code || b == '\n'.code || b == '>'.code) {
                 val l = line.toString().trim()
                 line.setLength(0)
-                if (l.isNotEmpty() && !l.equals("ATMA", true)) {
+                if (l.isNotEmpty()) {
                     seen += l
                     log("< $l")
-                    if (done(l)) finished = true
+                    if (done(l)) return seen
                 }
-                if (b == '>'.code) return seen // adapter left monitor mode by itself
+                if (b == '>'.code) return seen // adapter finished on its own
             } else if (b != 0) {
                 line.append(b.toChar())
             }
-        }
-        // Any character stops monitoring; wait for the prompt.
-        transport.write("\r".toByteArray(Charsets.US_ASCII))
-        val stopDeadline = System.currentTimeMillis() + DEFAULT_TIMEOUT_MS
-        while (System.currentTimeMillis() < stopDeadline) {
-            val b = transport.readByte(stopDeadline - System.currentTimeMillis())
-            if (b == '>'.code) break
         }
         return seen
     }
